@@ -1,0 +1,5 @@
+venv/
+Tidal_Backups/
+.DS_Store
+__pycache__/
+*.pyc
