@@ -1,5 +1,10 @@
 venv/
+downloads/
 Tidal_Backups/
 .DS_Store
 __pycache__/
 *.pyc
+config.json
+cookies.txt
+*.key
+spotify-oauth-*.json

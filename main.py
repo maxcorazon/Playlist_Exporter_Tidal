@@ -1,77 +1,93 @@
-import tidalapi
-import pandas as pd
+import argparse
+import json
 import os
+import sys
 
-# --- KONFIGURASI ---
-# Nama folder untuk menyimpan hasil backup di Mac kamu
-BACKUP_FOLDER = 'Tidal_Backups'
+from platforms.tidal import TidalPlatform
+from platforms.spotify import SpotifyPlatform
+from platforms.youtube_music import YouTubeMusicPlatform
+from platforms.apple_music import AppleMusicPlatform
 
-# Daftar playlist kamu. Ganti ID di bawah dengan ID dari URL Tidal kamu.
-MY_PLAYLISTS = {
-    'Rohani_Worship': 'a2738405-f9ac-467f-95ac-12ed802e2b3b',
-    'Rohani_Praise': '7874da06-decd-43d5-8ffd-dc1186491e3f',
-    'Dunia_Barat': '0ab5c677-23ac-4faa-af0f-12363a1f58d5',
-    # 'Rohani_Indonesia': 'ID_PLAYLIST_DISINI',
-    # 'Dunia_Indonesia': 'ID_PLAYLIST_DISINI',
-    # 'EDM': 'ID_PLAYLIST_DISINI'
-}
 
-def login_tidal():
-    session = tidalapi.Session()
-    # Login via browser (OAuth). Link akan muncul di terminal VSCode.
-    session.login_oauth_simple()
-    return session
+def load_config():
+    config_path = os.path.join(os.path.dirname(__file__), 'config.json')
+    if not os.path.exists(config_path):
+        print("Error: config.json tidak ditemukan!")
+        sys.exit(1)
 
-def sync_data():
-    session = login_tidal()
-    
-    # Buat folder backup jika belum ada
-    if not os.path.exists(BACKUP_FOLDER):
-        os.makedirs(BACKUP_FOLDER)
-        print(f"Folder '{BACKUP_FOLDER}' berhasil dibuat.")
+    with open(config_path, 'r') as f:
+        return json.load(f)
 
-    for name, p_id in MY_PLAYLISTS.items():
-        print(f"\n[Mengecek Playlist: {name}]")
-        
-        try:
-            # Ambil data dari Tidal
-            playlist = session.playlist(p_id)
-            tracks = playlist.tracks()
-            
-            data_list = []
-            for t in tracks:
-                data_list.append({
-                    'track_id': t.id,
-                    'title': t.name,
-                    'artist': t.artist.name,
-                    'album': t.album.name
-                })
-            
-            df_new = pd.DataFrame(data_list)
-            file_path = os.path.join(BACKUP_FOLDER, f"{name}.csv")
 
-            # Logika Incremental Update (Hanya tambah yang baru)
-            if os.path.exists(file_path):
-                df_old = pd.read_csv(file_path)
-                
-                # Filter lagu yang belum ada di file CSV lama (pastikan tipe data sama-sama string)
-                new_songs = df_new[~df_new['track_id'].astype(str).isin(df_old['track_id'].astype(str))]
-                
-                if not new_songs.empty:
-                    # Tambahkan (append) lagu baru ke baris paling bawah
-                    new_songs.to_csv(file_path, mode='a', header=False, index=False)
-                    print(f" Berhasil menambah {len(new_songs)} lagu baru ke {name}.csv")
+def main():
+    parser = argparse.ArgumentParser(description='Playlist Downloader - Multi Platform')
+    parser.add_argument('--platform', choices=['tidal', 'spotify', 'youtube_music', 'apple_music', 'all'],
+                        help='Platform untuk backup')
+    parser.add_argument('--playlist', help='Nama playlist spesifik')
+    parser.add_argument('--output', default='downloads', help='Output directory')
+
+    args = parser.parse_args()
+
+    if not args.platform:
+        parser.print_help()
+        sys.exit(1)
+
+    config = load_config()
+    platforms_to_sync = []
+
+    if args.platform == 'all':
+        for platform_name, platform_config in config.items():
+            if platform_config.get('enabled', False):
+                platforms_to_sync.append((platform_name, platform_config))
+    else:
+        if args.platform not in config:
+            print(f"Error: Platform '{args.platform}' tidak ada di config.json")
+            sys.exit(1)
+        platforms_to_sync.append((args.platform, config[args.platform]))
+
+    for platform_name, platform_config in platforms_to_sync:
+        print(f"\n{'='*50}")
+        print(f"Platform: {platform_name.upper()}")
+        print(f"{'='*50}")
+
+        platform = None
+        if platform_name == 'tidal':
+            platform = TidalPlatform()
+        elif platform_name == 'spotify':
+            platform = SpotifyPlatform(
+                client_id=platform_config.get('client_id', ''),
+                client_secret=platform_config.get('client_secret', ''),
+                redirect_uri=platform_config.get('redirect_uri', 'http://localhost:8888/callback')
+            )
+        elif platform_name == 'youtube_music':
+            platform = YouTubeMusicPlatform(
+                cookies_file=platform_config.get('cookies_file')
+            )
+        elif platform_name == 'apple_music':
+            platform = AppleMusicPlatform(
+                team_id=platform_config.get('team_id', ''),
+                key_id=platform_config.get('key_id', ''),
+                private_key=platform_config.get('private_key', '')
+            )
+
+        if platform:
+            if platform.login():
+                output_dir = os.path.join(args.output, platform_name)
+                playlists = platform_config.get('playlists', {})
+
+                if args.playlist:
+                    if args.playlist in playlists:
+                        platform.sync_playlist(args.playlist, playlists[args.playlist], output_dir)
+                    else:
+                        print(f"Playlist '{args.playlist}' tidak ditemukan di {platform_name}")
                 else:
-                    print(f" Sudah up-to-date. Tidak ada lagu baru.")
+                    platform.sync_all(playlists, output_dir)
             else:
-                # Jika file belum ada, buat baru
-                df_new.to_csv(file_path, index=False)
-                print(f" File baru {name}.csv berhasil dibuat dengan {len(df_new)} lagu.")
-                
-        except Exception as e:
-            print(f" Gagal memproses {name}: {e}")
+                print(f"Gagal login ke {platform_name}")
 
-    print("\nSemua proses selesai! Cek folder 'Tidal_Backups' di Finder kamu.")
+    print(f"\n{'='*50}")
+    print("Semua proses selesai!")
+
 
 if __name__ == "__main__":
-    sync_data()
+    main()

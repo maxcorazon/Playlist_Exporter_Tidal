@@ -1,0 +1,7 @@
+tidalapi>=0.8.11
+spotipy>=2.26.0
+ytmusicapi>=1.12.2
+pandas>=3.0.0
+requests>=2.34.0
+PyJWT>=2.8.0
+cryptography>=42.0.0
